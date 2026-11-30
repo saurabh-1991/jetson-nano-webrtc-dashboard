@@ -1,0 +1,3 @@
+{"sessionId": "e4b16f", "runId": "pre-fix", "hypothesisId": "H3", "location": "main.py:on_startup", "message": "backend_startup_complete", "data": {"startup_elapsed_seconds": 0.045}, "timestamp": 1796030397282}
+{"sessionId": "e4b16f", "runId": "pre-fix", "hypothesisId": "H3", "location": "main.py:on_startup", "message": "backend_startup_complete", "data": {"startup_elapsed_seconds": 0.035}, "timestamp": 1796030415107}
+{"sessionId": "e4b16f", "runId": "pre-fix", "hypothesisId": "H3", "location": "main.py:on_startup", "message": "backend_startup_complete", "data": {"startup_elapsed_seconds": 0.035}, "timestamp": 1796030430021}

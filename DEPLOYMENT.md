@@ -1,5 +1,7 @@
 # Deployment Guide (Jetson Nano / JetPack 4.6)
 
+For a normal code update, start with [Doc/service-engineer-handbook.md](Doc/service-engineer-handbook.md). One laptop command copies the current code into the folder the running app actually reads, then stops and starts the containers without deleting them. Do not use `systemctl stop jetson-dashboard` for that update. That stop command removes the backend container.
+
 This document is a field-first, offline runbook intended for engineers who may have no internet at site.
 
 It includes:

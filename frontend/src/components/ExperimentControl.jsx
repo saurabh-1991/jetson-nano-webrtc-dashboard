@@ -88,6 +88,7 @@ export const ExperimentControl = ({
   const [storage, setStorage] = useState(null)
   const [storageHealth, setStorageHealth] = useState(null)
   const [active, setActive] = useState({ active: false, run: null })
+  const [activeStatusKnown, setActiveStatusKnown] = useState(false)
   const [history, setHistory] = useState([])
   const [playbackRunId, setPlaybackRunId] = useState('')
   const [playbackCam1Url, setPlaybackCam1Url] = useState('')
@@ -162,6 +163,7 @@ export const ExperimentControl = ({
 
       if (activeRes.status === 'fulfilled') {
         setActive(activeRes.value?.data || { active: false, run: null })
+        setActiveStatusKnown(true)
       }
 
       if (historyRes.status === 'fulfilled') {
@@ -579,7 +581,11 @@ export const ExperimentControl = ({
           </div>
 
           <div className="control-actions-row">
-            {!active?.active ? (
+            {!activeStatusKnown ? (
+              <button type="button" className="btn-run btn-start" disabled>
+                Checking run…
+              </button>
+            ) : !active?.active ? (
               <button
                 type="button"
                 className="btn-run btn-start"
@@ -620,7 +626,9 @@ export const ExperimentControl = ({
 
           <div className="active-run-card">
             <h3>Current Run</h3>
-            {!active?.active || !activeRun ? (
+            {!activeStatusKnown ? (
+              <div className="muted">Checking whether a run is still recording…</div>
+            ) : !active?.active || !activeRun ? (
               <div className="muted">No active run</div>
             ) : (
               <div className="active-run-grid">

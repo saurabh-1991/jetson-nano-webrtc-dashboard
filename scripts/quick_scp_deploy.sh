@@ -27,7 +27,9 @@ Options:
   --help                     Show this help
 
 Notes:
-  - This script expects frontend build output at frontend/dist.
+  - Service engineers should use ./scripts/deploy_to_jetson.sh instead.
+    That script builds the page, finds the live folder, and can stop, start, and roll back.
+  - This older helper expects frontend build output at frontend/dist.
   - Build frontend once before running:
       cd frontend && npm run build
 EOF

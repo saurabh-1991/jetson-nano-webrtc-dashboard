@@ -298,6 +298,15 @@ def _get_experiment_manager():
     return experiment_manager
 
 
+def _experiment_is_recording() -> bool:
+    """True while a run is active. A UI refresh must not close that camera."""
+    try:
+        active = _get_experiment_manager().get_active_run()
+        return bool((active or {}).get("active"))
+    except Exception:
+        return False
+
+
 def _ensure_playable_h264_mp4(source_path: str) -> str:
     """Transcode source video to browser-friendly H264 MP4 and cache by file fingerprint.
 
@@ -1044,6 +1053,9 @@ async def camera_idle_watchdog():
     while True:
         try:
             await asyncio.sleep(1.0)
+
+            if _experiment_is_recording():
+                continue
 
             camera_ids = get_camera_ids()
             for camera_id in camera_ids:
@@ -1989,9 +2001,14 @@ async def stop_camera(request: dict = None):
         except Exception:
             current_webrtc_connections = 0
 
-    camera = get_camera(camera_id)
+    recording = await run_in_threadpool(_experiment_is_recording)
+    camera = get_camera(camera_id, create_if_missing=not recording)
     released = False
-    if force:
+    if recording:
+        # Browser refresh unmounts the live view and posts camera/stop.
+        # Drop the viewer session above, but keep the device the recorder is using.
+        released = False
+    elif force:
         release_camera(camera_id)
         released = True
         camera = get_camera(camera_id, create_if_missing=False)
