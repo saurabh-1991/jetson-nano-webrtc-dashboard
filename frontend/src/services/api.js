@@ -85,6 +85,8 @@ const logEvent = (type, message, severity = 'info', meta = {}) => {
   }
 }
 
+let debugApiSampleCount = 0
+
 api.interceptors.request.use(
   (config) => {
     config.metadata = { startedAt: Date.now() }
@@ -106,6 +108,12 @@ api.interceptors.response.use(
       status: response?.status,
       durationMs,
     })
+    // #region agent log
+    debugApiSampleCount += 1
+    if (debugApiSampleCount <= 8 || durationMs >= 2000) {
+      fetch('http://127.0.0.1:7461/ingest/13dd2c36-3456-446c-b431-659f7eb7560d',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'e4b16f'},body:JSON.stringify({sessionId:'e4b16f',runId:'pre-fix',hypothesisId:durationMs>=2000?'H3':'H2',location:'api.js:response',message:'api_completed',data:{url:String(response?.config?.url||''),status:response?.status,durationMs,sample:debugApiSampleCount,cooldownActive:isApiCoolingDown()},timestamp:Date.now()})}).catch(()=>{});
+    }
+    // #endregion
     return response
   },
   (error) => {
@@ -129,6 +137,10 @@ api.interceptors.response.use(
     if (isTransient) {
       markTransientFailureForCooldown()
     }
+
+    // #region agent log
+    fetch('http://127.0.0.1:7461/ingest/13dd2c36-3456-446c-b431-659f7eb7560d',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'e4b16f'},body:JSON.stringify({sessionId:'e4b16f',runId:'pre-fix',hypothesisId:isTransient?'H2':'H3',location:'api.js:error',message:'api_failed',data:{url:String(url||''),method:String(method||''),durationMs,code:errorCode||'',status:error?.response?.status||null,cooldownActive:isApiCoolingDown(),cooldownRemainingMs:getApiCooldownRemainingMs(),isTimeout:!!isTransient&&(errorCode==='ECONNABORTED'||String(message).includes('timeout'))},timestamp:Date.now()})}).catch(()=>{});
+    // #endregion
 
     const isNetworkChanged = errorCode === 'ERR_NETWORK_CHANGED' || message.includes('network changed')
     const isSensorPoll = url.includes('/sensors/latest') || url.includes('/sensors/history')

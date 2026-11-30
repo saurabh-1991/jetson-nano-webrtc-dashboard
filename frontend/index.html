@@ -7,6 +7,30 @@
     <meta name="description" content="Jetson Nano real-time video streaming dashboard with GPIO control" />
     <meta name="theme-color" content="#667eea" />
     <title>Jetson Nano Dashboard</title>
+    <script>
+      (function () {
+        var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
+        fetch('http://127.0.0.1:7461/ingest/13dd2c36-3456-446c-b431-659f7eb7560d', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Debug-Session-Id': 'e4b16f' },
+          body: JSON.stringify({
+            sessionId: 'e4b16f',
+            runId: 'pre-fix',
+            hypothesisId: 'H1',
+            location: 'index.html:boot',
+            message: 'page_html_parsed',
+            data: {
+              href: String(location.href || ''),
+              readyState: document.readyState,
+              responseStart: nav.responseStart || null,
+              domInteractive: nav.domInteractive || null,
+              transferSize: nav.transferSize || null
+            },
+            timestamp: Date.now()
+          })
+        }).catch(function () {});
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

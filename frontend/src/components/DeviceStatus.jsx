@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { cameraAPI, systemAPI } from '../services/api'
+import { cameraAPI, gpioAPI, systemAPI } from '../services/api'
 import { getApiCooldownState } from '../services/api'
 import { shouldThrottleClientNoise } from '../services/api'
 import './DeviceStatus.css'
@@ -9,6 +9,8 @@ const STATUS_MAX_MS = 25000
 const CAMERA_BASE_MS = 5000
 const CAMERA_MAX_MS = 20000
 const CAMERA_INFO_TIMEOUT_MIN_MS = 4500
+const GPIO_BASE_MS = 900
+const GPIO_MAX_MS = 3500
 
 function getBackoffDelay(baseMs, maxMs, failureCount) {
   const step = Math.max(0, Math.min(4, Number(failureCount || 0)))
@@ -29,8 +31,10 @@ export const DeviceStatus = () => {
   const [isCameraRefreshing, setIsCameraRefreshing] = useState(false)
   const [statusFailures, setStatusFailures] = useState(0)
   const [cameraFailures, setCameraFailures] = useState(0)
+  const [liveGpio, setLiveGpio] = useState(null)
   const statusFailuresRef = useRef(0)
   const cameraFailuresRef = useRef(0)
+  const gpioFailuresRef = useRef(0)
 
   const fetchStatus = async () => {
     const cooldown = getApiCooldownState()
@@ -118,12 +122,33 @@ export const DeviceStatus = () => {
     }
   }
 
+  const fetchGpioLive = async () => {
+    try {
+      // Keep GPIO live updates independent from heavy system/sensor status calls.
+      const response = await gpioAPI.getStatus()
+      const gpioState = response?.data?.gpio || null
+      if (gpioState) {
+        setLiveGpio(gpioState)
+        setStatus((prev) => (prev ? { ...prev, gpio: gpioState } : prev))
+        gpioFailuresRef.current = 0
+        return true
+      }
+      gpioFailuresRef.current += 1
+      return false
+    } catch (_err) {
+      gpioFailuresRef.current += 1
+      return false
+    }
+  }
+
   useEffect(() => {
     let mounted = true
     let statusTimer = null
     let cameraTimer = null
+    let gpioTimer = null
     let statusInFlight = false
     let cameraInFlight = false
+    let gpioInFlight = false
 
     const scheduleStatus = (delayMs = STATUS_BASE_MS) => {
       if (!mounted) return
@@ -173,13 +198,32 @@ export const DeviceStatus = () => {
       }, delayMs)
     }
 
+    const scheduleGpio = (delayMs = GPIO_BASE_MS) => {
+      if (!mounted) return
+      gpioTimer = setTimeout(async () => {
+        if (!gpioInFlight) {
+          gpioInFlight = true
+          const ok = await fetchGpioLive()
+          gpioInFlight = false
+          const nextMs = ok
+            ? GPIO_BASE_MS
+            : getBackoffDelay(GPIO_BASE_MS, GPIO_MAX_MS, gpioFailuresRef.current)
+          scheduleGpio(nextMs)
+          return
+        }
+        scheduleGpio(GPIO_BASE_MS)
+      }, delayMs)
+    }
+
     scheduleStatus(0)
     scheduleCamera(0)
+    scheduleGpio(0)
 
     return () => {
       mounted = false
       if (statusTimer) clearTimeout(statusTimer)
       if (cameraTimer) clearTimeout(cameraTimer)
+      if (gpioTimer) clearTimeout(gpioTimer)
     }
   }, [])
 
@@ -240,6 +284,8 @@ export const DeviceStatus = () => {
 
   const cameraStatusFresh = cameraLastUpdatedAt > 0 && (Date.now() - cameraLastUpdatedAt) <= 9000
   const hasDegradedSync = statusFailures >= 2 || cameraFailures >= 3
+
+  const gpioDisplay = liveGpio || status?.gpio
 
   return (
     <div className="device-status-container">
@@ -339,11 +385,11 @@ export const DeviceStatus = () => {
         </div>
 
         {/* Input Signal Indicators */}
-        {status?.gpio?.inputs && (
+        {gpioDisplay?.inputs && (
           <div className="status-card">
             <div className="card-title">Input Signals</div>
             <div className="card-content">
-              {Object.entries(status.gpio.inputs).map(([key, input]) => {
+              {Object.entries(gpioDisplay.inputs).map(([key, input]) => {
                 const pin = input?.pin
                 const rawLevel = input?.raw_gpio_level
                 const activeLow = !!input?.active_low

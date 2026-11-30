@@ -14,6 +14,7 @@ import shutil
 import zipfile
 import mimetypes
 import hashlib
+import json
 import re
 from functools import lru_cache
 from datetime import datetime
@@ -263,6 +264,29 @@ frontend_heartbeat_seen = False
 last_control_activity_ts = time.time()
 safety_reset_count = 0
 next_event_compact_ts = 0.0
+_process_started_ts = time.time()
+
+
+def _agent_debug_log(hypothesis_id, location, message, data):
+    # #region agent log
+    try:
+        payload = {
+            "sessionId": "e4b16f",
+            "runId": "pre-fix",
+            "hypothesisId": hypothesis_id,
+            "location": location,
+            "message": message,
+            "data": data,
+            "timestamp": int(time.time() * 1000),
+        }
+        with open(
+            "/Users/saurabhkulkarni/Saurabh/FreeLancingProjects/JetsonNano/POC_Project_1/.cursor/debug-e4b16f.log",
+            "a",
+        ) as debug_file:
+            debug_file.write(json.dumps(payload) + "\n")
+    except Exception:
+        pass
+    # #endregion
 
 
 def _get_experiment_manager():
@@ -1238,6 +1262,12 @@ async def on_startup():
     sensor_service = get_sensor_data_service()
     experiment_manager = get_experiment_manager(sensor_service.get_latest)
     get_event_logger().log_event("backend", "startup", "info", {"version": "1.0.0"})
+    _agent_debug_log(
+        "H3",
+        "main.py:on_startup",
+        "backend_startup_complete",
+        {"startup_elapsed_seconds": round(time.time() - _process_started_ts, 3)},
+    )
 
 
 @app.on_event("shutdown")
@@ -1377,6 +1407,7 @@ async def health():
     return {
         "status": "healthy",
         "cameras": cameras_health,
+        "process_uptime_seconds": round(max(0.0, time.time() - _process_started_ts), 2),
         "timestamp": datetime.now().isoformat()
     }
 
