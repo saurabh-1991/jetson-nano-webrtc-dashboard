@@ -115,6 +115,11 @@
   color: #166534;
 }
 
+.storage-badge.pending {
+  background: #e2e8f0;
+  color: #334155;
+}
+
 .storage-badge.warn {
   background: #fef3c7;
   color: #92400e;
@@ -140,6 +145,8 @@
 }
 
 .control-form-grid input {
+  width: 100%;
+  max-width: 16rem;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   padding: 0.45rem 0.6rem;

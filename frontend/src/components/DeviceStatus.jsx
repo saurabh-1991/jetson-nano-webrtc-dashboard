@@ -17,6 +17,64 @@ function getBackoffDelay(baseMs, maxMs, failureCount) {
   return Math.min(maxMs, baseMs * (2 ** step))
 }
 
+function formatTemperature(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '--'
+  return `${number.toFixed(1)}°C`
+}
+
+function formatTimestamp(value) {
+  if (!value) return '--'
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return String(value)
+  return parsed.toLocaleString()
+}
+
+function heatBadgeClass(level) {
+  if (level === 'hot') return 'degraded'
+  if (level === 'warm') return 'warning'
+  if (level === 'normal') return 'healthy'
+  return 'warning'
+}
+
+function previousWasHot(previous) {
+  const peak = Number(previous?.peak_c)
+  return previous?.level === 'hot' || previous?.level === 'warm' || (Number.isFinite(peak) && peak >= 70)
+}
+
+function boardHeatNote(heat, softwareAnswering) {
+  const last = formatTemperature(heat?.hottest_c)
+  const when = formatTimestamp(heat?.reading_at)
+  const earlier = heat?.previous
+  if (!softwareAnswering) {
+    if (heat?.level === 'hot' || heat?.level === 'warm') {
+      return `The page is open, but the board software has stopped answering. The last reading while it was still running was ${last} at ${when}.`
+    }
+    if (heat?.available) {
+      return `The page is open, but the board software has stopped answering. The last reading was ${last} at ${when}, which is not a hot chip.`
+    }
+    return 'The page is open, but the board software has stopped answering. No chip temperature was saved.'
+  }
+  if (earlier && previousWasHot(earlier)) {
+    const peak = formatTemperature(earlier.peak_c)
+    const peakWhen = formatTimestamp(earlier.peak_at || earlier.last_at)
+    return `Before this software start, the chip reached ${peak} at ${peakWhen} while the software was still running. If the website would not load after that, the board was already hot. This page cannot show a warning during the time it is unable to load.`
+  }
+  if (!heat?.available) {
+    return 'Software is answering. The chip temperature sensor is not visible, so heat cannot be shown from this page.'
+  }
+  if (heat.level === 'hot') {
+    return 'Software is answering. The board chip is hot. If the website then stops loading, the saved reading shows the chip was hot while the software was still running.'
+  }
+  if (heat.level === 'warm') {
+    return 'Software is answering. The board chip is warm. Warm starts at 70°C and hot starts at 80°C on the chip sensor.'
+  }
+  if (earlier?.peak_c != null) {
+    return `Software is answering and the chip is normal now. Before this start, the last saved chip temperature was ${formatTemperature(earlier.peak_c)} at ${formatTimestamp(earlier.peak_at || earlier.last_at)}, which is not a hot chip.`
+  }
+  return 'Software is answering. The board chip is in the normal range. The temperature is saved on the board even when the website cannot be opened.'
+}
+
 export const DeviceStatus = () => {
   const [status, setStatus] = useState(null)
   const [cameraIds, setCameraIds] = useState(['cam1'])
@@ -286,6 +344,12 @@ export const DeviceStatus = () => {
   const hasDegradedSync = statusFailures >= 2 || cameraFailures >= 3
 
   const gpioDisplay = liveGpio || status?.gpio
+  const heat = status?.board_heat || null
+  const softwareAnswering = statusFailures < 2
+  const heatLevel = heat?.level || 'unknown'
+  const heatText = formatTemperature(heat?.hottest_c)
+  const cpuText = formatTemperature(heat?.cpu_c)
+  const gpuText = formatTemperature(heat?.gpu_c)
 
   return (
     <div className="device-status-container">
@@ -298,6 +362,35 @@ export const DeviceStatus = () => {
       )}
 
       <div className="status-grid">
+        <div className={`status-card board-heat-card ${heatLevel}`}>
+          <div className="board-heat-top">
+            <div className="card-title">Board temperature</div>
+            <span className={`health-badge ${heatBadgeClass(heatLevel)}`}>
+              {heatLevel === 'hot' ? 'Hot' : heatLevel === 'warm' ? 'Warm' : heatLevel === 'normal' ? 'Normal' : 'No sensor'}
+            </span>
+          </div>
+          <div className="board-heat-reading">
+            <span className="board-heat-value">{heatText}</span>
+            <span className="board-heat-zone">{heat?.available ? `${heat.hottest_zone || 'Board'} chip` : 'Sensor not visible'}</span>
+          </div>
+          <div className="board-heat-zones">
+            <span>CPU {cpuText}</span>
+            <span>GPU {gpuText}</span>
+            <span>Software {softwareAnswering ? 'answering' : 'not answering'}</span>
+          </div>
+          <p className="board-heat-note">{boardHeatNote(heat, softwareAnswering)}</p>
+          {heat?.previous?.peak_c != null && (
+            <div className="board-heat-record">
+              Before this start, while the software was running: {formatTemperature(heat.previous.peak_c)} at {formatTimestamp(heat.previous.peak_at || heat.previous.last_at)}
+            </div>
+          )}
+          {heat?.highest?.c != null && (
+            <div className="board-heat-record">
+              Highest saved while the software was running: {formatTemperature(heat.highest.c)} at {formatTimestamp(heat.highest.at)}
+            </div>
+          )}
+        </div>
+
         <div className="status-card">
           <div className="card-title">Cameras</div>
           <div className="camera-status-freshness-row">

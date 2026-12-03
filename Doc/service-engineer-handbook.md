@@ -1,52 +1,66 @@
-# Service engineer handbook — update the Jetson dashboard
+# Field engineer handbook — update the Jetson dashboard
 
-Use this when a laptop has the new dashboard code and a Jetson Nano at site needs that code. You do not need to know Docker or Python. Follow the commands in order.
+Use this at site. You do not need to know the code, Docker, or Python. Every laptop command is run from the project folder, the folder that contains `scripts` and `frontend`.
 
-The laptop command is:
+The Jetson has no internet. Do not clone the project on the Jetson. Do not rebuild the base image. The laptop already has the update. One command copies that update into the running app and restarts it.
+
+The update command is:
 
 ```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --yes
 ```
 
-Replace `<JETSON_IP>` with the address of the board in front of you. Recent boards have used `192.168.0.211` and `192.168.1.10`. The address changes with the network. Do not reuse an old address without checking it.
+Replace `<JETSON_IP>` with the address of the board in front of you. The address changes with the network. Do not reuse an old address without checking it.
 
-## 1. What this update does
+## 1. What you are updating
 
-The dashboard is two programs on the Jetson:
+The dashboard is two programs that are already installed on the Jetson:
 
-- The page you open in a browser, on port 80. Address: `http://<JETSON_IP>/`
-- The backend that talks to GPIO, the VFDs, the sensors, and the cameras, on port 8000. The page reaches it through `/api`.
+- The page in the browser: `http://<JETSON_IP>/`
+- The backend that talks to the GPIO, VFDs, sensors, and cameras. The page reaches it through `/api`.
 
-A normal update replaces those two programs' code and restarts them. It does not change VFD IP addresses, GPIO pin numbers, camera devices, or the Docker images. It does not need internet on the Jetson.
+A normal update replaces the code of those two programs and restarts them. It keeps the existing containers and the existing base image. It does not change VFD addresses, GPIO pin numbers, or camera devices.
 
-Restarting the backend ends an experiment that is still recording. Stop the run from the dashboard before you update, unless the site has told you the run can be ended.
+Restarting the backend ends an experiment that is still recording. Stop the run from the dashboard first, unless the site has said that run can be ended. `--yes` tells the script to continue and end that run.
 
-## 2. What you need before you start
+After a successful update, the page has these parts:
 
-- The laptop and the Jetson are on the same network.
-- You know the Jetson IP. See section 4 if you do not.
-- You can log in as user `saurabh` with the SSH key already installed on that board. This script does not ask for a password.
-- You are in the project folder on the laptop, the folder that contains `scripts` and `frontend`.
-- Node packages were installed once on that laptop (`frontend/node_modules` exists). Building the page does not need the Jetson to have internet.
+- **Board date and time** in the purple header. It is optional. Set it once after power-on if the operator wants a board clock. It locks until the next power-on.
+- **Run date and time** inside Experiment Control. Start Run stays off until this is filled in. Each run needs its own date and time.
+- **USB Mount.** It should become **Available**. **Checking** means the board has not answered yet. **Not mounted** means the board says the USB recordings disk is not mounted.
+- **Board temperature** under Status / Indicator. It shows the chip temperature and whether the software is answering. Warm starts at 70°C and hot starts at 80°C on the chip, not the room.
 
-Open a terminal on the laptop and go to the project folder first. Every command below is run there.
+## 2. What must already be on the laptop
+
+Bring the project folder on the laptop or on a USB stick that you copy onto the laptop. Use the folder you were given for this update. A fresh download or clone of an older branch does not contain this update.
+
+Before you leave for site, confirm all of these on the laptop:
+
+- The folder contains `scripts/deploy_to_jetson.sh` and `frontend`.
+- `frontend/node_modules` exists. Building the page uses that folder. It does not need internet on the Jetson. If `node_modules` is missing, the deploy stops and tells you to run `npm install` from the `frontend` folder. That install needs internet, so do it before you go to site.
+- This laptop can log in to the Jetson as user `saurabh` with an SSH key. The script does not ask for a password. If the key is not on the board, the command stops with `Permission denied`. Retrying will not install the key.
+
+The Jetson does not need git, npm, or internet for this update.
 
 ## 3. Do not do these things
 
-These have already caused failed updates:
-
 | Do not do this | Why |
 | --- | --- |
-| Copy files into `/home/saurabh/POC_Project_1` and assume the app changed | The running app reads one folder, the folder mounted into the backend container. On the older boards that folder is `/home/saurabh/Saurabh/Jetson_Nano_WebRTC_POC/jetson-nano-webrtc-dashboard`. Copying anywhere else leaves the old program running. The script finds the live folder itself. |
-| Run `sudo systemctl stop jetson-dashboard` or `sudo systemctl restart jetson-dashboard` for a normal update | The boot service's stop action deletes the backend container (`docker rm -f`). If the following start fails, the site has no backend. |
-| Run `docker rm` or `docker-compose down` to "stop the app" | Same result: the container is gone. Stop and start keep the container. |
-| Rebuild the Docker image for a code change | The backend code is a shared folder. The page files are copied into the already built web container. A rebuild is slow, needs the base image, and is only for recovery when the container itself is missing. |
-| Keep retrying after `Permission denied (publickey)` | The board is up, but this laptop's key is not on it. Retrying will not install the key. |
-| Ignore `REMOTE HOST IDENTIFICATION HAS CHANGED` and edit SSH config by hand | A replaced board has a new fingerprint. Use `--new-board` once, and only after you have confirmed the IP is the Jetson you intend to update. |
+| Clone or copy the project on the Jetson and expect the page to change | The running app reads one folder, the folder mounted into the backend container. On the older boards that folder is `/home/saurabh/Saurabh/Jetson_Nano_WebRTC_POC/jetson-nano-webrtc-dashboard`. The script finds that folder itself. |
+| Run `sudo systemctl stop jetson-dashboard` or `sudo systemctl restart jetson-dashboard` | The boot service deletes the backend container. If the next start fails, the site has no backend. |
+| Run `docker rm`, `docker rmi`, or `docker-compose down` | The container or the image is gone. Stop and start keep them. |
+| Rebuild the Docker image, or run `scripts/build_base_image.sh` | A code update does not need a new image. A rebuild is slow, can take hours, and is only for recovery when the container itself is missing. |
+| Keep retrying after `Permission denied (publickey)` | The board is up, but this laptop's key is not on it. |
+| Edit SSH config by hand after `REMOTE HOST IDENTIFICATION HAS CHANGED` | The board was replaced or reinstalled. Use `--new-board` once, only after you have confirmed the IP is the Jetson in front of you. |
 
-A message like `tar: time stamp in the future` is the Jetson clock, which has no battery. It does not mean the copy failed.
+These messages are normal and do not mean the copy failed:
 
-## 4. Find the Jetson IP
+- `tar: time stamp in the future` — the Jetson clock has no battery.
+- `tar: Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'` — Mac file labels. The files still copy.
+
+## 4. On site, in this order
+
+### Step 1. Find the Jetson IP
 
 On a monitor attached to the Jetson, open a terminal and run:
 
@@ -54,25 +68,17 @@ On a monitor attached to the Jetson, open a terminal and run:
 hostname -I
 ```
 
-Use the first address. From the laptop, check that SSH reaches it:
+Use the first address. Write it down. The laptop and the Jetson must be on the same network.
+
+### Step 2. Open a terminal on the laptop and enter the project folder
 
 ```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status
+cd /path/to/the/project/folder
 ```
 
-You should see both containers and, when the app is up, HTTP `200` for the page and the backend. Then open `http://<JETSON_IP>/` in a browser.
+Use the real path of the folder you brought. The prompt's folder must contain `scripts`.
 
-The first time this laptop sees a new board, SSH refuses the connection and the script tells you to add `--new-board`. Add it once:
-
-```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status --new-board
-```
-
-Later commands to that same board do not need `--new-board`.
-
-If the script says the login was refused, stop. The key for this laptop has to be added on the Jetson by whoever prepared the board. Port 22 can be open while the dashboard port 80 is still closed. SSH success is not the same thing as the page being up.
-
-## 5. Check the app
+### Step 3. Check that this laptop can see the app
 
 ```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status
@@ -86,49 +92,41 @@ Healthy output contains:
 
 Write down the line `Project folder:`. That is the only folder the running app reads.
 
-If a container line says the container does not exist, do not deploy. Go to section 10.
-
-## 6. Stop the app
-
-Use this when the site asks you to take the dashboard down, or before a manual check.
+The first time this laptop sees that board, SSH refuses the connection. The script tells you to add `--new-board`. Run this once, then continue without it:
 
 ```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --stop
+./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status --new-board
 ```
 
-Expected result:
+If a container line says the container does not exist, do not deploy. Go to section 7, "A container is missing".
 
-- The command ends with `Stopped`.
-- `http://<JETSON_IP>/` does not open.
-- Both containers still exist. They are stopped, not deleted.
+### Step 4. Stop a recording if one is running
 
-The deploy command also stops the app itself before it replaces files. You do not have to stop it first unless you want the page down before the upload begins.
+Open `http://<JETSON_IP>/`. If Experiment Control shows **Stop Run**, stop the run and wait until it says there is no active run. The update restarts the backend, and that ends a recording.
 
-## 7. Deploy the code that is on this laptop
+If the site has already agreed the run can be ended, step 5 will end it because of `--yes`.
 
-The script sends the files in this folder, including edits that were never committed. It prints the git branch and any local edits before it uploads. Read that list. It does not pull code on the Jetson.
-
-If an experiment is recording, the script stops and tells you. Stop that run in the browser, then run the command again. If the site has accepted that the run will be ended, add `--yes`.
+### Step 5. Deploy
 
 ```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --yes
 ```
 
-What the script does, in order:
+The script does this, in order:
 
 1. Logs in over SSH. It will not wait for a password.
-2. Asks Docker which folder the backend container is using, and uses that folder.
-3. Prints the laptop branch and local edits.
-4. Refuses to continue if a run is recording, unless you passed `--yes`.
+2. Asks Docker which folder the backend container is using, and copies files only there.
+3. Prints the laptop branch and any local edits. Read that list. Those are the files that will be sent.
+4. Stops if a run is recording, unless `--yes` was passed.
 5. Builds the dashboard page on the laptop.
-6. Packs `backend/app` and the built page. Mac archive metadata is left out so the Jetson tar does not see Apple files.
+6. Packs `backend/app` and the built page.
 7. Saves the current backend and page on the Jetson under `.field_deploy_backup`, for one rollback.
-8. Stops the page container, then the backend container.
+8. Stops the page container, then the backend container. It does not delete them.
 9. Copies the new backend into the live folder and copies the new page into the web container.
 10. Starts the backend, then the page.
 11. Checks `http://<JETSON_IP>/` and `http://<JETSON_IP>/api/experiments/active`.
 
-Expected last lines:
+Wait for the last lines:
 
 ```text
 [deploy] SUCCESS
@@ -136,91 +134,118 @@ Expected last lines:
 [deploy] Code folder on the Jetson: <the live folder>
 ```
 
-Then, in a browser:
+The page can take up to half a minute to answer after the restart. The script already waits and retries. Do not start a second deploy while the first one is still printing.
 
-1. Open `http://<JETSON_IP>/`.
-2. Confirm the page loads and Experiment Control does not sit forever on "Checking run…".
-3. If you start a test run, refresh the browser. The same run should still show **Stop Run**. Refresh used to close the camera and the recording died. That is fixed only after this update is on the board.
+### Step 6. Check the page
 
-The page can take up to half a minute to answer after the restart. The script already waits and retries.
+Open `http://<JETSON_IP>/` and hard-refresh the browser so it does not show the old page.
 
-## 8. Start the app again
-
-Use this after `--stop`, when you did not deploy new code:
-
-```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --start
-```
-
-Expected result: `SUCCESS`, and the browser opens the dashboard.
-
-`--start` only starts containers that already exist. It will not recreate a deleted container.
-
-## 9. Put the previous version back
-
-The last successful deploy saved one previous copy. This returns to that copy and starts the app:
-
-```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --rollback
-```
-
-This cannot jump back more than one update. If rollback says there is no saved backend, the previous deploy never finished the save step.
-
-## 10. The page does not open
-
-Run:
-
-```bash
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --logs
-```
-
-Use the first matching row.
-
-| What you see | What to do |
+| What you should see | What it means |
 | --- | --- |
-| SSH does not connect, or "No route to host" | Power, cable, and IP. The update cannot start. |
-| `Permission denied` | Stop. This laptop's key is not on the board. |
-| Host identification changed | Confirm the IP, then add `--new-board` once. |
-| Both containers `Up`, page HTTP is not 200 | Run `--logs`. Leave the containers in place. Do not delete them. |
-| Containers say `Exited` | Run `--start`. |
-| Status says a container is missing | The container was removed. On a keyboard attached to the Jetson, `cd` to the project folder from section 5 and run `./scripts/run_backend_with_nvidia_runtime.sh`. That script deletes and recreates the backend, then starts the page. Use it only in this case. If the backend image is missing, it stops with an error and the board needs the person who built the original image. |
-| Page opens, numbers and video stay empty | The update reached the board. This is a device or network issue (VFD, Waveshare unit, camera), not a failed copy. Run `--logs` and send the output. |
-| Login works, but the script says it will not guess the folder | The backend container is missing, so there is no safe place to copy code. Recover the container first. |
+| The page opens | The web container is up. |
+| Board date and time is in the header, with a Set button | This update is on the board. The Set button is on when the clock is not saved yet. |
+| Experiment Control leaves **Checking run…** and shows **Start Run** | The board answered. **Start Run** stays off until Run date and time is filled in. That is expected. |
+| USB Mount becomes **Available** | The recordings disk is mounted. **Checking** for a short time is normal right after restart. |
+| Status / Indicator shows a board temperature, such as 36°C, and "Software is answering" | The chip sensor is readable and the backend is up. |
 
-A wrong Jetson clock does not by itself stop the page from opening. It does make experiment timestamps and the on-screen elapsed time wrong.
+Fill in Run date and time only if you were asked to start a test run. After Start Run, refresh the browser. The same run should still show **Stop Run**. Then stop the test run.
 
-After a hard power cut, Docker or the SD card may not come back. If port 80 never opens and `--status` cannot see the containers, that is a boot problem. Re-copying the same code will not repair it.
+## 5. Other commands
 
-## 11. Commands, short list
+Run these on the laptop, from the project folder. Replace the IP each time.
 
-Run these on the laptop, from the project folder.
+Check, without changing anything:
 
 ```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status
+```
+
+Stop the page and backend. The containers stay installed:
+
+```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --stop
-./scripts/deploy_to_jetson.sh --host <JETSON_IP> --yes
+```
+
+Start them again after a stop, when you did not copy new code:
+
+```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --start
+```
+
+Put back the previous version saved by the last successful deploy, and start the app:
+
+```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --rollback
+```
+
+Rollback goes back one update only. If it says there is no saved backend, the previous deploy never finished the save step.
+
+Show the last backend and page log lines:
+
+```bash
 ./scripts/deploy_to_jetson.sh --host <JETSON_IP> --logs
 ```
 
-Add `--new-board` only for the first connection to a replaced Jetson.
+Add `--new-board` only for the first connection from this laptop to a new or replaced Jetson.
 
-Other flags, if a developer asks for them:
+Use these only when a developer asks for them:
 
 - `--user <name>` if the board login is not `saurabh`
-- `--port <port>` if SSH is not on 22
+- `--port <port>` if SSH is not on port 22
 - `--remote-dir <full path>` only when Docker cannot reveal the live folder and someone has confirmed the path
 - `--skip-frontend-build` only when `frontend/dist` was just built and nothing in `frontend/src` changed after that
 
-## 12. What to send back if it fails
+## 6. Troubleshooting
 
-Send these four things:
+Run status first, then logs if the page is wrong. Use the first matching row.
 
-1. The Jetson IP and the time.
+```bash
+./scripts/deploy_to_jetson.sh --host <JETSON_IP> --status
+./scripts/deploy_to_jetson.sh --host <JETSON_IP> --logs
+```
+
+| What you see | What to do |
+| --- | --- |
+| `No route to host`, `Connection timed out`, or `Connection refused` | Check power, the network cable, and the IP from `hostname -I`. The update cannot start. |
+| `Permission denied` or `publickey` | Stop. This laptop's key is not on the board. Ask the person who prepared the board to add the key. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` or `Host key verification failed` | Confirm this IP is the Jetson in front of you. Then run the same command with `--new-board` once. |
+| `npm is not installed` or `frontend/node_modules is missing` | The laptop cannot build the page. Do not continue at site. `node_modules` has to be installed on the laptop before travel. |
+| `An experiment is still recording` and the command exits | Stop the run in the browser, then run the deploy again. Use `--yes` only if the site said the run can be ended. |
+| `Could not find the backend container` or the script refuses to guess the folder | Do not pass a folder path yourself. Go to "A container is missing" below. |
+| `One of the app containers is missing. Files were not changed.` | The copy did not happen. Recover the container, then deploy again. |
+| Both containers say `Exited` | Run `--start`. |
+| Both containers say `Up`, but the page HTTP code is not 200 | Wait 30 seconds and run `--status` again. If it is still not 200, run `--logs`. Do not delete the containers. |
+| The browser still shows the old page after `SUCCESS` | Hard-refresh the browser. The address must be `http://<JETSON_IP>/` for this board. |
+| **Checking run…** stays for more than a minute | The board is slow to answer after a restart. Wait, then press **Retry** in Experiment Control, or refresh the page once. Do not start a second deploy. |
+| **Start Run** is visible but grey | Fill in **Run date and time**. The button turns on after that. The board date in the header is optional and does not enable Start Run. |
+| USB Mount stays on **Checking** | Wait up to a minute and refresh once. The disk check shares the same slow answer as the run check. |
+| USB Mount says **Not mounted** and stays there | The board answered, and the recordings disk is not mounted. Check that the USB drive is seated. Do not rebuild the image. Run `--status` and `--logs`, and send them back. |
+| The page opens, then video or sensor numbers stay empty | The update is on the board. This is a camera, VFD, or sensor connection. Run `--logs` and send the output. |
+| Status / Indicator says the software has stopped answering | The page is open in the browser, but the backend stopped answering. Run `--status`. If the backend is `Exited`, run `--start`. If it is `Up`, run `--logs`. |
+| The website will not load at all, and the board was hot | You cannot see the temperature while the page is down. After the page loads again, read Board temperature. If it says the chip was hot before this start, record that number and the time. If it says the last saved temperature was not hot, the failure to load is not explained by that reading. |
+| Deploy failed halfway and the page is worse | Run `--rollback`, then `--status`. |
+| `tar: time stamp in the future` or `LIBARCHIVE.xattr` | Ignore those lines. Look for `SUCCESS` or the real error under them. |
+
+A wrong Jetson clock does not by itself stop the page from opening. Operators set the board date and the run date on the page. Do not run `date` or `timedatectl` on the Jetson.
+
+After a hard power cut, Docker or the SD card may not come back. If port 80 never opens and `--status` cannot see the containers, that is a boot problem. Copying the code again will not repair it.
+
+### A container is missing
+
+Use this only when `--status` says `jetson-nano-backend` or `jetson-nano-frontend` does not exist. On a keyboard attached to the Jetson, change to the project folder printed by `--status` and run:
+
+```bash
+./scripts/run_backend_with_nvidia_runtime.sh
+```
+
+That recovery removes and recreates the backend, then starts the page. It uses the image already on the board. It does not build a new base image. If the script stops because the backend image is missing, stop and contact the person who built the original image. Do not start an image build at site.
+
+## 7. What to send back if it fails
+
+Send these five things. Do not delete containers, and do not run `systemctl restart jetson-dashboard`, while waiting for a reply.
+
+1. The Jetson IP and the time on site.
 2. The full terminal output of the command you ran.
 3. The output of `--status`.
-4. Whether `http://<JETSON_IP>/` opens in the browser.
-
-Do not delete containers, and do not run `systemctl restart jetson-dashboard`, while waiting for that reply.
+4. The output of `--logs` if the page is up but wrong, or if status looks healthy and the browser does not.
+5. Whether `http://<JETSON_IP>/` opens, and a photo of Experiment Control and the USB Mount line if the page does open.

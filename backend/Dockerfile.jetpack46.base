@@ -11,56 +11,103 @@ ENV TZ=Etc/UTC
 ENV LANG=C.UTF-8
 ENV LC_ALL=C.UTF-8
 
-# Install system dependencies and build tools
-# python3-numpy: system numpy headers for OpenCV cmake (pip path often invisible to cmake)
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3-pip \
-    python3-dev \
-    libpython3.6-dev \
-    python3-numpy \
-    ffmpeg \
-    libavcodec-dev \
-    libavformat-dev \
-    libavdevice-dev \
-    libavutil-dev \
-    libavfilter-dev \
-    libswscale-dev \
-    libswresample-dev \
-    libopus-dev \
-    libsrtp2-dev \
-    libvpx-dev \
-    build-essential \
-    cmake \
-    unzip \
-    wget \
-    libjpeg-dev \
-    libpng-dev \
-    libtiff-dev \
-    libv4l-dev \
-    libxvidcore-dev \
-    libx264-dev \
-    libgtk-3-dev \
-    libatlas-base-dev \
-    gfortran \
-    gstreamer1.0-tools \
-    gstreamer1.0-plugins-base \
-    gstreamer1.0-plugins-good \
-    gstreamer1.0-plugins-bad \
-    gstreamer1.0-plugins-ugly \
-    gstreamer1.0-libav \
-    libgstreamer1.0-dev \
-    libgstreamer-plugins-base1.0-dev \
-    pkg-config \
-    git \
-    && rm -rf /var/lib/apt/lists/*
+# Install system dependencies and build tools.
+# python3-numpy: system numpy headers for OpenCV cmake (pip path often invisible to cmake).
+# Retry because the Jetson DNS resolver dropped ports.ubuntu.com mid-download.
+RUN set -eu; \
+    ok=0; \
+    for n in 1 2 3 4 5; do \
+      if apt-get update && apt-get install -y --no-install-recommends \
+        python3-pip \
+        python3-dev \
+        libpython3.6-dev \
+        python3-numpy \
+        ffmpeg \
+        libavcodec-dev \
+        libavformat-dev \
+        libavdevice-dev \
+        libavutil-dev \
+        libavfilter-dev \
+        libswscale-dev \
+        libswresample-dev \
+        libopus-dev \
+        libsrtp2-dev \
+        libvpx-dev \
+        build-essential \
+        cmake \
+        unzip \
+        wget \
+        libjpeg-dev \
+        libpng-dev \
+        libtiff-dev \
+        libv4l-dev \
+        libxvidcore-dev \
+        libx264-dev \
+        libgtk-3-dev \
+        libatlas-base-dev \
+        gfortran \
+        gstreamer1.0-tools \
+        gstreamer1.0-plugins-base \
+        gstreamer1.0-plugins-good \
+        gstreamer1.0-plugins-bad \
+        gstreamer1.0-plugins-ugly \
+        gstreamer1.0-libav \
+        libgstreamer1.0-dev \
+        libgstreamer-plugins-base1.0-dev \
+        pkg-config \
+        git \
+        && rm -rf /var/lib/apt/lists/*; then \
+        ok=1; \
+        break; \
+      fi; \
+      echo "apt attempt ${n} failed, retrying in 20s"; \
+      sleep 20; \
+    done; \
+    [ "$ok" = 1 ]
+
+# The CUDA toolkit on the Jetson host is not visible during docker build.
+# Install the same CUDA 10.2 libraries inside the image so OpenCV can compile
+# with CUDA. cuDNN is a separate package and is not required for camera resize.
+RUN set -eu; \
+    ok=0; \
+    for n in 1 2 3 4 5; do \
+      if apt-get update && apt-get install -y --no-install-recommends ca-certificates wget gnupg && \
+         wget -qO /etc/apt/trusted.gpg.d/jetson-ota-public.asc https://repo.download.nvidia.com/jetson/jetson-ota-public.asc && \
+         printf '%s\n' \
+           'deb https://repo.download.nvidia.com/jetson/common r32.7 main' \
+           'deb https://repo.download.nvidia.com/jetson/t210 r32.7 main' \
+           > /etc/apt/sources.list.d/nvidia-l4t-apt-source.list && \
+         apt-get update && apt-get install -y --no-install-recommends \
+           cuda-cudart-dev-10-2 \
+           cuda-nvcc-10-2 \
+           libcublas-dev \
+           libcufft-dev-10-2 \
+           libcurand-dev-10-2 \
+           libcusolver-dev-10-2 \
+           libcusparse-dev-10-2 \
+           libnpp-dev-10-2 && \
+         ln -sfn /usr/local/cuda-10.2 /usr/local/cuda && \
+         ldconfig && \
+         rm -rf /var/lib/apt/lists/*; then \
+        ok=1; \
+        break; \
+      fi; \
+      echo "cuda apt attempt ${n} failed, retrying in 20s"; \
+      sleep 20; \
+    done; \
+    [ "$ok" = 1 ]
+
+ENV PATH="/usr/local/cuda/bin:${PATH}"
+ENV LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH}"
 
 # Upgrade pip to a reasonably recent version that works on Python 3.6
 RUN pip3 install --upgrade "pip<23" "setuptools<60"
 
 # python3-jetson-gpio is not in the Ubuntu ports archive used by l4t-base.
-# The same library is installed from PyPI. GPIO still uses the host device nodes.
-RUN pip3 install "Jetson.GPIO==2.0.17" \
-    && python3 -c "import Jetson.GPIO as GPIO; print('Jetson.GPIO', getattr(GPIO, 'VERSION', 'ok'))"
+# Install the same library from PyPI. Do not import it here: docker build has no
+# /sys/class/gpio, and Jetson.GPIO raises on import unless that path is writable.
+# The running container is privileged and can import it.
+RUN pip3 install "Jetson.GPIO==2.0.17"
 
 # Build tools pinned for Python 3.6 / av build compatibility
 COPY constraints.jetpack46.txt /app/constraints.jetpack46.txt
@@ -73,34 +120,46 @@ RUN pip3 install -c /app/constraints.jetpack46.txt --no-build-isolation -r /app/
 # Verify apt numpy is visible to python3/cmake (fail early if not)
 RUN python3 -c "import numpy; print('numpy', numpy.__version__, numpy.get_include())"
 
-# Build OpenCV from source with CUDA and GStreamer support (on-device build)
+# Build OpenCV from source with GStreamer and CUDA. The toolkit is installed
+# earlier in this image because docker build cannot see the host CUDA directory.
 ENV OPENCV_VERSION=4.5.5
 WORKDIR /opt
 RUN set -eux; \
     PYTHON3_EXEC="$(command -v python3)"; \
     PYTHON3_INCLUDE="$(python3 -c 'from distutils.sysconfig import get_python_inc; print(get_python_inc())')"; \
     PYTHON3_LIB="$(python3 -c 'import distutils.sysconfig as s, os; print(os.path.join(s.get_config_var("LIBDIR"), s.get_config_var("LDLIBRARY")))')"; \
+    PYTHON3_SITEPKG="$(python3 -c 'import distutils.sysconfig as s; print(s.get_python_lib())')"; \
     NUMPY_INCLUDE="$(python3 -c 'import numpy; print(numpy.get_include())')"; \
+    if [ -e /usr/local/cuda/lib64/libcublas.so ] || [ -e /usr/local/cuda/targets/aarch64-linux/lib/libcublas.so ]; then \
+      CUDNN_FLAG="-D WITH_CUDNN=OFF"; \
+      if [ -e /usr/include/cudnn.h ] || [ -e /usr/local/cuda/include/cudnn.h ]; then \
+        CUDNN_FLAG="-D WITH_CUDNN=ON"; \
+      else \
+        echo "OpenCV build: CUDA toolkit found, cuDNN not installed, building CUDA without cuDNN."; \
+      fi; \
+      CUDA_FLAGS="-D WITH_CUDA=ON -D CUDA_ARCH_BIN=5.3 ${CUDNN_FLAG} -D ENABLE_FAST_MATH=1 -D CUDA_FAST_MATH=1 -D CUDA_TOOLKIT_ROOT_DIR=/usr/local/cuda"; \
+      echo "OpenCV build: CUDA enabled (${CUDA_FLAGS})"; \
+    else \
+      echo "OpenCV build failed: CUDA libraries are not inside the image."; \
+      exit 1; \
+    fi; \
     wget -q https://github.com/opencv/opencv/archive/${OPENCV_VERSION}.zip -O opencv.zip; \
     wget -q https://github.com/opencv/opencv_contrib/archive/${OPENCV_VERSION}.zip -O opencv_contrib.zip; \
     unzip -q opencv.zip && unzip -q opencv_contrib.zip; \
     mv opencv-${OPENCV_VERSION} opencv && mv opencv_contrib-${OPENCV_VERSION} opencv_contrib; \
     mkdir -p opencv/build; cd opencv/build; \
-    cmake -D CMAKE_BUILD_TYPE=RELEASE \
+    cmake ${CUDA_FLAGS} \
+          -D CMAKE_BUILD_TYPE=RELEASE \
           -D CMAKE_INSTALL_PREFIX=/usr/local \
           -D OPENCV_GENERATE_PKGCONFIG=ON \
           -D OPENCV_EXTRA_MODULES_PATH=/opt/opencv_contrib/modules \
-          -D WITH_CUDA=ON \
-          -D CUDA_ARCH_BIN=5.3 \
-          -D WITH_CUDNN=ON \
-          -D ENABLE_FAST_MATH=1 \
-          -D CUDA_FAST_MATH=1 \
           -D WITH_GSTREAMER=ON \
           -D WITH_LIBV4L=ON \
           -D BUILD_opencv_python3=ON \
           -D PYTHON3_EXECUTABLE="${PYTHON3_EXEC}" \
           -D PYTHON3_INCLUDE_DIR="${PYTHON3_INCLUDE}" \
           -D PYTHON3_LIBRARY="${PYTHON3_LIB}" \
+          -D OPENCV_PYTHON3_INSTALL_PATH="${PYTHON3_SITEPKG}" \
           -D PYTHON3_NUMPY_INCLUDE_DIRS="${NUMPY_INCLUDE}" \
           -D BUILD_EXAMPLES=OFF \
           -D BUILD_TESTS=OFF \

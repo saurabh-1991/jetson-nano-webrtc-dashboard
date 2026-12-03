@@ -42,6 +42,69 @@
   border-left: 4px solid #007bff;
 }
 
+.board-heat-card.normal {
+  border-left-color: #198754;
+}
+
+.board-heat-card.warm {
+  border-left-color: #d97706;
+}
+
+.board-heat-card.hot {
+  border-left-color: #dc3545;
+  background: #fff5f5;
+}
+
+.board-heat-card.unknown {
+  border-left-color: #64748b;
+}
+
+.board-heat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.board-heat-top .card-title {
+  margin-bottom: 0;
+}
+
+.board-heat-reading {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  margin: 0.35rem 0 0.25rem;
+}
+
+.board-heat-value {
+  font-size: 1.55rem;
+  font-weight: 700;
+  color: #1e293b;
+  line-height: 1;
+}
+
+.board-heat-zone,
+.board-heat-zones,
+.board-heat-note,
+.board-heat-record {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: #475569;
+}
+
+.board-heat-zones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.8rem;
+  margin-bottom: 0.35rem;
+}
+
+.board-heat-note,
+.board-heat-record {
+  margin: 0.25rem 0 0;
+}
+
 .card-title {
   font-weight: 600;
   color: #333;

@@ -100,7 +100,9 @@ api.interceptors.request.use(
 
 api.interceptors.response.use(
   (response) => {
-    markApiSuccess()
+    if (!response?.config?.skipApiCooldown) {
+      markApiSuccess()
+    }
 
     const startedAt = response?.config?.metadata?.startedAt || Date.now()
     const durationMs = Date.now() - startedAt
@@ -134,7 +136,7 @@ api.interceptors.response.use(
       return Promise.reject(error)
     }
 
-    if (isTransient) {
+    if (isTransient && !error?.config?.skipApiCooldown) {
       markTransientFailureForCooldown()
     }
 
@@ -224,6 +226,11 @@ export const sensorAPI = {
 // Diagnostics / event logs endpoints
 export const eventsAPI = {
   getRecent: () => api.get('/events/recent'),
+}
+
+export const systemClockAPI = {
+  get: (requestConfig = {}) => api.get('/system/clock', requestConfig),
+  set: (datetime) => api.post('/system/clock', { datetime }),
 }
 
 // Experiment run endpoints

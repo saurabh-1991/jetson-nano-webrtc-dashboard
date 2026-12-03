@@ -117,8 +117,65 @@ export const ExperimentControl = ({
   const [operator, setOperator] = useState('')
   const [site, setSite] = useState('')
   const [tags, setTags] = useState('')
+  const [runDateTime, setRunDateTime] = useState('')
   const [historyExpanded, setHistoryExpanded] = useState(!compact)
+  const [isCheckingActive, setIsCheckingActive] = useState(false)
+  const [storageKnown, setStorageKnown] = useState(false)
   const refreshInFlightRef = useRef(false)
+  const activeCheckRef = useRef(false)
+  const activeKnownRef = useRef(false)
+  const storageCheckRef = useRef(false)
+  const storageKnownRef = useRef(false)
+
+  const loadActiveRun = async () => {
+    if (activeCheckRef.current) {
+      return activeKnownRef.current
+    }
+    activeCheckRef.current = true
+    setIsCheckingActive(true)
+    try {
+      const response = await experimentsAPI.getActive({
+        timeout: 20000,
+        skipApiCooldown: true,
+      })
+      const data = response?.data || { active: false, run: null }
+      setActive(data)
+      if (typeof data.usb_mounted === 'boolean') {
+        setStorage((prev) => ({ ...(prev || {}), preferred_mounted: data.usb_mounted }))
+        setStorageKnown(true)
+        storageKnownRef.current = true
+      }
+      setActiveStatusKnown(true)
+      activeKnownRef.current = true
+      return true
+    } catch (_err) {
+      return false
+    } finally {
+      activeCheckRef.current = false
+      setIsCheckingActive(false)
+    }
+  }
+
+  const loadStorageStatus = async () => {
+    if (storageCheckRef.current) {
+      return storageKnownRef.current
+    }
+    storageCheckRef.current = true
+    try {
+      const response = await experimentsAPI.getStorage({
+        timeout: 12000,
+        skipApiCooldown: true,
+      })
+      setStorage(response?.data || null)
+      setStorageKnown(true)
+      storageKnownRef.current = true
+      return true
+    } catch (_err) {
+      return false
+    } finally {
+      storageCheckRef.current = false
+    }
+  }
 
   const loadData = async ({ initial = false } = {}) => {
     if (refreshInFlightRef.current) {
@@ -128,8 +185,8 @@ export const ExperimentControl = ({
     const cooldown = getApiCooldownState()
     if (cooldown.active) {
       return {
-        failedCount: 4,
-        totalCount: 4,
+        failedCount: 3,
+        totalCount: 3,
         failureStreak: Math.max(1, Number(consecutiveFailures || 0)),
         skipped: true,
         cooldownRemainingMs: cooldown.remainingMs,
@@ -146,31 +203,27 @@ export const ExperimentControl = ({
 
       const requestConfig = { timeout: EXPERIMENT_REQUEST_TIMEOUT_MS }
 
-      const [storageRes, healthRes, activeRes, historyRes] = await Promise.allSettled([
+      const [storageRes, healthRes, historyRes] = await Promise.allSettled([
         experimentsAPI.getStorage(requestConfig),
         experimentsAPI.getStorageHealth(requestConfig),
-        experimentsAPI.getActive(requestConfig),
         experimentsAPI.getHistory(25, requestConfig),
       ])
 
       if (storageRes.status === 'fulfilled') {
         setStorage(storageRes.value?.data || null)
+        setStorageKnown(true)
+        storageKnownRef.current = true
       }
 
       if (healthRes.status === 'fulfilled') {
         setStorageHealth(healthRes.value?.data || null)
       }
 
-      if (activeRes.status === 'fulfilled') {
-        setActive(activeRes.value?.data || { active: false, run: null })
-        setActiveStatusKnown(true)
-      }
-
       if (historyRes.status === 'fulfilled') {
         setHistory(Array.isArray(historyRes.value?.data?.runs) ? historyRes.value.data.runs : [])
       }
 
-      const results = [storageRes, healthRes, activeRes, historyRes]
+      const results = [storageRes, healthRes, historyRes]
       const failedCount = results.filter((r) => r.status === 'rejected').length
       const totalCount = results.length
 
@@ -205,8 +258,8 @@ export const ExperimentControl = ({
         setError('Failed to refresh run control data. Retrying with backoff...')
       }
       return {
-        failedCount: 4,
-        totalCount: 4,
+        failedCount: 3,
+        totalCount: 3,
         failureStreak,
         skipped: false,
       }
@@ -219,7 +272,9 @@ export const ExperimentControl = ({
 
   useEffect(() => {
     let mounted = true
-    let timer = null
+    let dataTimer = null
+    let activeTimer = null
+    let storageTimer = null
 
     const tick = async () => {
       if (!mounted) return
@@ -230,22 +285,48 @@ export const ExperimentControl = ({
         ? Math.max(3000, Number(result?.cooldownRemainingMs || 0) + 300)
         : getNextPollDelayMs({
           failedCount: result?.failedCount ?? 0,
-          totalCount: result?.totalCount ?? 4,
+          totalCount: result?.totalCount ?? 3,
           failureStreak: result?.failureStreak ?? 0,
         })
 
-      timer = setTimeout(tick, delay)
+      dataTimer = setTimeout(tick, delay)
     }
 
-    loadData({ initial: true }).then(() => {
-      if (mounted) {
-        timer = setTimeout(tick, 6000)
-      }
+    const scheduleActive = () => {
+      activeTimer = setTimeout(async () => {
+        if (!mounted) return
+        await loadActiveRun()
+        if (!mounted) return
+        scheduleActive()
+      }, activeKnownRef.current ? 6000 : 2000)
+    }
+
+    const scheduleStorage = () => {
+      storageTimer = setTimeout(async () => {
+        if (!mounted) return
+        await loadStorageStatus()
+        if (!mounted) return
+        scheduleStorage()
+      }, storageKnownRef.current ? 15000 : 2000)
+    }
+
+    loadStorageStatus()
+    scheduleStorage()
+    loadActiveRun().finally(() => {
+      if (!mounted) return
+      scheduleActive()
+      loadData({ initial: true }).then(() => {
+        if (mounted) {
+          dataTimer = setTimeout(tick, 6000)
+        }
+      })
     })
 
     return () => {
       mounted = false
-      if (timer) clearTimeout(timer)
+      if (dataTimer) clearTimeout(dataTimer)
+      if (activeTimer) clearTimeout(activeTimer)
+      if (storageTimer) clearTimeout(storageTimer)
     }
   }, [])
 
@@ -302,15 +383,24 @@ export const ExperimentControl = ({
   }
 
   const elapsed = useMemo(() => {
+    const recorded = Number(activeRun?.duration_seconds)
+    if (Number.isFinite(recorded) && recorded >= 0) {
+      return formatDuration(recorded)
+    }
     if (!activeRun?.started_at) return '--'
     const started = new Date(activeRun.started_at).getTime()
     if (Number.isNaN(started)) return '--'
     const now = Date.now()
     const delta = Math.max(0, Math.floor((now - started) / 1000))
     return formatDuration(delta)
-  }, [activeRun?.started_at, isRefreshing])
+  }, [activeRun?.duration_seconds, activeRun?.started_at, isRefreshing])
 
   const handleStart = async () => {
+    if (!runDateTime) {
+      setError('Enter the experiment date and time')
+      return
+    }
+
     try {
       setIsStarting(true)
       setError(null)
@@ -332,12 +422,14 @@ export const ExperimentControl = ({
         operator: operator || undefined,
         site: site || undefined,
         tags: tagList,
+        started_at: runDateTime,
       })
 
       // Best-effort warmup after successful start. Backend now skips prewarm
       // for cameras that already have active MJPEG clients.
       cameraAPI.prewarm(['cam1', 'cam2'], { timeout: 5000 }).catch(() => {})
 
+      await loadActiveRun()
       await loadData({ initial: false })
       setRunName('')
       setTags('')
@@ -354,6 +446,8 @@ export const ExperimentControl = ({
       setIsStopping(true)
       setError(null)
       await experimentsAPI.stop({ reason: 'operator_stop' })
+      setRunDateTime('')
+      await loadActiveRun()
       await loadData({ initial: false })
     } catch (stopErr) {
       const detail = stopErr?.response?.data?.detail
@@ -511,13 +605,10 @@ export const ExperimentControl = ({
         </span>
       </div>
 
-      {isLoading ? (
-        <div className="experiment-loading">Loading run controls…</div>
-      ) : (
-        <>
+      <>
           <div className="storage-status-row">
-            <span className={`storage-badge ${preferredMounted ? 'ok' : 'warn'}`}>
-              USB Mount: {preferredMounted ? 'Available' : 'Not mounted'}
+            <span className={`storage-badge ${!storageKnown ? 'pending' : (preferredMounted ? 'ok' : 'warn')}`}>
+              USB Mount: {!storageKnown ? 'Checking' : (preferredMounted ? 'Available' : 'Not mounted')}
             </span>
             <span className="storage-meta">Active storage: {selectedTier}</span>
             <span className="storage-meta">Free: {formatGiB(diskFreeBytes)}</span>
@@ -535,6 +626,17 @@ export const ExperimentControl = ({
           )}
 
           <div className="control-form-grid">
+            <label>
+              Run date and time
+              <input
+                type="datetime-local"
+                value={runDateTime}
+                onChange={(e) => setRunDateTime(e.target.value)}
+                disabled={!!active?.active || isStarting || isStopping}
+              />
+              <span className="storage-meta">Required for every run, even when the board clock is empty.</span>
+            </label>
+
             <label>
               Run Name
               <input
@@ -582,15 +684,25 @@ export const ExperimentControl = ({
 
           <div className="control-actions-row">
             {!activeStatusKnown ? (
-              <button type="button" className="btn-run btn-start" disabled>
-                Checking run…
-              </button>
+              <>
+                <button type="button" className="btn-run btn-start" disabled>
+                  Checking run…
+                </button>
+                <button
+                  type="button"
+                  className="btn-run btn-refresh"
+                  onClick={() => loadActiveRun()}
+                  disabled={isCheckingActive}
+                >
+                  {isCheckingActive ? 'Checking…' : 'Retry'}
+                </button>
+              </>
             ) : !active?.active ? (
               <button
                 type="button"
                 className="btn-run btn-start"
                 onClick={handleStart}
-                disabled={isStarting || isStopping}
+                disabled={isStarting || isStopping || !runDateTime}
               >
                 {isStarting ? 'Starting…' : 'Start Run'}
               </button>
@@ -627,7 +739,7 @@ export const ExperimentControl = ({
           <div className="active-run-card">
             <h3>Current Run</h3>
             {!activeStatusKnown ? (
-              <div className="muted">Checking whether a run is still recording…</div>
+              <div className="muted">Checking whether a run is still recording. This retries on its own and does not start a run.</div>
             ) : !active?.active || !activeRun ? (
               <div className="muted">No active run</div>
             ) : (
@@ -803,7 +915,6 @@ export const ExperimentControl = ({
           {infoMessage && <div className="experiment-info">{infoMessage}</div>}
           {error && <div className="experiment-error">{error}</div>}
         </>
-      )}
     </div>
   )
 }

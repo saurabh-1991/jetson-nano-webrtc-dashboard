@@ -8,10 +8,11 @@ import shutil
 import queue
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional
 import cv2
 
+from .operator_clock import get_operator_clock, parse_operator_datetime
 from .config import (
     EXPERIMENTS_VIDEO_CACHE_MAX_AGE_SECONDS,
     EXPERIMENTS_MANIFEST_FLUSH_SECONDS,
@@ -38,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 def _iso_utc_now() -> str:
     return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def _format_wall(value: datetime) -> str:
+    return value.replace(microsecond=0).isoformat()
 
 
 def _parse_iso_timestamp(value: str) -> float:
@@ -136,9 +141,36 @@ class ExperimentManager:
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
 
-    def _new_run_id(self) -> str:
-        day = datetime.utcnow().strftime("%Y%m%d")
-        clock = datetime.utcnow().strftime("%H%M%S")
+    def _active_wall_now(self) -> Optional[datetime]:
+        with self._lock:
+            run = self._active_run
+            if run is None or run.get("wall_anchor") is None or run.get("mono_anchor") is None:
+                return None
+            elapsed = max(0.0, time.monotonic() - float(run["mono_anchor"]))
+            return run["wall_anchor"] + timedelta(seconds=elapsed)
+
+    def _report_now(self) -> datetime:
+        wall = self._active_wall_now()
+        if wall is not None:
+            return wall
+        board = get_operator_clock().now()
+        if board is not None:
+            return board
+        return datetime.utcnow().replace(microsecond=0)
+
+    def _report_now_iso(self) -> str:
+        return _format_wall(self._report_now())
+
+    def _resolve_run_wall(self, payload: Dict[str, Any]) -> datetime:
+        entered = payload.get("started_at")
+        if not entered:
+            raise ValueError("Enter the experiment date and time before starting a run")
+        return parse_operator_datetime(entered)
+
+    def _new_run_id(self, wall: Optional[datetime] = None) -> str:
+        stamp = wall or datetime.utcnow()
+        day = stamp.strftime("%Y%m%d")
+        clock = stamp.strftime("%H%M%S")
         counter = 1
         prefix = "EXP-{0}-".format(day)
 
@@ -158,8 +190,9 @@ class ExperimentManager:
         return "EXP-{0}-{1}-{2:03d}".format(day, clock, counter)
 
     @staticmethod
-    def _safe_video_segment_filename(camera_id: str, segment_index: int) -> str:
-        ts = datetime.utcnow().strftime("%H%M%S")
+    def _safe_video_segment_filename(camera_id: str, segment_index: int, wall: Optional[datetime] = None) -> str:
+        stamp = wall or datetime.utcnow()
+        ts = stamp.strftime("%H%M%S")
         return "{0}_{1}_seg{2:05d}.mp4".format(camera_id, ts, max(1, int(segment_index)))
 
     @staticmethod
@@ -203,6 +236,8 @@ class ExperimentManager:
         now_epoch: float,
         started_epoch: float,
         sample: Dict[str, Any],
+        wall_dt: Optional[datetime] = None,
+        offset_seconds: Optional[float] = None,
     ):
         if frame is None:
             return frame
@@ -229,11 +264,14 @@ class ExperimentManager:
         left_col_x = margin + pad_x
         right_col_x = margin + int(min(int(w * 0.36), 360) * 0.52)
 
-        now_dt = datetime.fromtimestamp(now_epoch)
+        now_dt = wall_dt or datetime.fromtimestamp(now_epoch)
         now_day = now_dt.strftime("%a")
         now_date = now_dt.strftime("%Y-%m-%d")
         now_time = now_dt.strftime("%H:%M:%S.%f")[:-3]
-        offset_seconds = max(0.0, now_epoch - float(started_epoch))
+        if offset_seconds is None:
+            offset_seconds = max(0.0, now_epoch - float(started_epoch))
+        else:
+            offset_seconds = max(0.0, float(offset_seconds))
 
         row_pairs = [
             ("Day", now_day, "Date", now_date),
@@ -472,6 +510,7 @@ class ExperimentManager:
         segment_frame_count = 0
         segment_index = 0
         segment_started_epoch = None
+        segment_started_wall = None
         segment_rel_path = None
         video_path = None
         segment_target_seconds = int(max(0, int(EXPERIMENTS_VIDEO_SEGMENT_SECONDS)))
@@ -500,14 +539,14 @@ class ExperimentManager:
                 "segment_count": 0,
                 "segment_duration_seconds_target": segment_target_seconds if segment_target_seconds > 0 else None,
                 "segments": [],
-                "started_at": _iso_utc_now(),
+                "started_at": self._report_now_iso(),
                 "stopped_at": None,
                 "duration_seconds": 0.0,
                 "error": None,
             }
 
         def _finalize_segment(state: str = "completed", error: Optional[str] = None):
-            nonlocal writer, segment_started_epoch, segment_frame_count, segment_rel_path, video_path
+            nonlocal writer, segment_started_epoch, segment_started_wall, segment_frame_count, segment_rel_path, video_path
 
             if writer is None:
                 return
@@ -540,10 +579,8 @@ class ExperimentManager:
                             "index": int(segment_index),
                             "path": segment_rel_path,
                             "state": state,
-                            "started_at": datetime.utcfromtimestamp(segment_started_epoch).replace(microsecond=0).isoformat() + "Z"
-                            if segment_started_epoch is not None
-                            else None,
-                            "stopped_at": _iso_utc_now(),
+                            "started_at": segment_started_wall,
+                            "stopped_at": self._report_now_iso(),
                             "frames": int(segment_frame_count),
                             "duration_seconds": duration_seconds,
                             "error": error,
@@ -561,12 +598,13 @@ class ExperimentManager:
                     v["error"] = error
 
             segment_started_epoch = None
+            segment_started_wall = None
             segment_frame_count = 0
             segment_rel_path = None
             video_path = None
 
         def _start_segment(frame):
-            nonlocal writer, segment_started_epoch, segment_frame_count, segment_index, segment_rel_path, video_path
+            nonlocal writer, segment_started_epoch, segment_started_wall, segment_frame_count, segment_index, segment_rel_path, video_path
 
             h, w = frame.shape[:2]
             with self._lock:
@@ -575,7 +613,8 @@ class ExperimentManager:
                 cam_dir = os.path.join(self._active_run["run_dir"], camera_id)
                 self._ensure_dir(cam_dir)
                 segment_index += 1
-                video_path = os.path.join(cam_dir, self._safe_video_segment_filename(camera_id, segment_index))
+                segment_wall = self._report_now()
+                video_path = os.path.join(cam_dir, self._safe_video_segment_filename(camera_id, segment_index, segment_wall))
                 segment_rel_path = os.path.relpath(video_path, self._active_run["run_dir"])
 
             writer = cv2.VideoWriter(
@@ -590,6 +629,7 @@ class ExperimentManager:
                 raise RuntimeError("Failed to open VideoWriter for {0}".format(video_path))
 
             segment_started_epoch = time.time()
+            segment_started_wall = _format_wall(segment_wall)
             segment_frame_count = 0
 
             with self._lock:
@@ -628,6 +668,12 @@ class ExperimentManager:
 
                 if EXPERIMENTS_VIDEO_OVERLAY_ENABLED:
                     sample = self._sensor_latest_provider() or {}
+                    wall_now = self._active_wall_now()
+                    with self._lock:
+                        mono_anchor = None if self._active_run is None else self._active_run.get("mono_anchor")
+                    offset = None
+                    if mono_anchor is not None:
+                        offset = max(0.0, time.monotonic() - float(mono_anchor))
                     frame = self._draw_recording_overlay(
                         frame=frame,
                         camera_id=camera_id,
@@ -635,6 +681,8 @@ class ExperimentManager:
                         now_epoch=time.time(),
                         started_epoch=started_epoch,
                         sample=sample,
+                        wall_dt=wall_now,
+                        offset_seconds=offset,
                     )
 
                 writer.write(frame)
@@ -684,18 +732,19 @@ class ExperimentManager:
                     v["state"] = "no_frames"
                     if not v.get("error"):
                         v["error"] = "No frames captured for this camera during run"
-                v["stopped_at"] = _iso_utc_now()
+                v["stopped_at"] = self._report_now_iso()
                 v["frames"] = int(frame_count)
                 v["duration_seconds"] = round(time.time() - started_epoch, 3)
 
-    def _build_manifest(self, run_id: str, run_dir: str, payload: Dict[str, Any], storage: Dict[str, Any]) -> Dict[str, Any]:
-        now_iso = _iso_utc_now()
+    def _build_manifest(self, run_id: str, run_dir: str, payload: Dict[str, Any], storage: Dict[str, Any], wall: datetime) -> Dict[str, Any]:
+        now_iso = _format_wall(wall)
         return {
             "run_id": run_id,
             "state": "active",
             "created_at": now_iso,
             "updated_at": now_iso,
             "started_at": now_iso,
+            "time_source": "operator_entered",
             "stopped_at": None,
             "duration_seconds": 0.0,
             "run_name": payload.get("run_name") or run_id,
@@ -743,11 +792,12 @@ class ExperimentManager:
                     manifest = run["manifest"]
 
                 now_epoch = time.time()
-                monotonic_offset = round(now_epoch - run["started_epoch"], 3)
+                wall_now = self._report_now()
+                monotonic_offset = round(max(0.0, time.monotonic() - float(run.get("mono_anchor") or time.monotonic())), 3)
                 sample = self._sensor_latest_provider() or {}
 
                 row = {
-                    "wall_time_utc": _iso_utc_now(),
+                    "wall_time_utc": _format_wall(wall_now),
                     "monotonic_offset_seconds": monotonic_offset,
                     "hot_zone_temperature": sample.get("hot_zone_temperature"),
                     "cold_zone_temperature": sample.get("cold_zone_temperature"),
@@ -768,7 +818,7 @@ class ExperimentManager:
                     manifest["sensor"]["sample_count"] += 1
                     manifest["sensor"]["latest_source"] = row.get("source")
                     manifest["sensor"]["latest_timestamp"] = row.get("sensor_timestamp")
-                    manifest["updated_at"] = _iso_utc_now()
+                    manifest["updated_at"] = _format_wall(wall_now)
                     manifest["duration_seconds"] = round(now_epoch - run["started_epoch"], 3)
 
                     if (now_epoch - last_manifest_flush) >= flush_period:
@@ -787,12 +837,13 @@ class ExperimentManager:
                 raise RuntimeError("An experiment run is already active")
 
             storage = self.resolve_storage()
-            run_id = self._new_run_id()
+            wall_anchor = self._resolve_run_wall(payload)
+            run_id = self._new_run_id(wall_anchor)
             run_dir = self._ensure_dir(os.path.join(storage["runs_root"], run_id))
             self._ensure_dir(os.path.join(run_dir, "cam1"))
             self._ensure_dir(os.path.join(run_dir, "cam2"))
 
-            manifest = self._build_manifest(run_id, run_dir, payload, storage)
+            manifest = self._build_manifest(run_id, run_dir, payload, storage, wall_anchor)
             manifest_path = os.path.join(run_dir, "manifest.json")
             csv_path = os.path.join(run_dir, "sensors.csv")
 
@@ -825,6 +876,8 @@ class ExperimentManager:
                 "run_id": run_id,
                 "run_dir": run_dir,
                 "started_epoch": time.time(),
+                "wall_anchor": wall_anchor,
+                "mono_anchor": time.monotonic(),
                 "manifest": manifest,
                 "manifest_path": manifest_path,
                 "csv_path": csv_path,
@@ -894,8 +947,9 @@ class ExperimentManager:
             manifest = run["manifest"]
             manifest["state"] = "completed"
             manifest["stop_reason"] = reason
-            manifest["updated_at"] = _iso_utc_now()
-            manifest["stopped_at"] = _iso_utc_now()
+            stopped_wall = self._report_now_iso()
+            manifest["updated_at"] = stopped_wall
+            manifest["stopped_at"] = stopped_wall
             manifest["duration_seconds"] = round(ended_epoch - run["started_epoch"], 3)
 
             self._atomic_write_json(run["manifest_path"], manifest)
@@ -997,23 +1051,26 @@ class ExperimentManager:
     def get_active_run(self) -> Dict[str, Any]:
         with self._lock:
             if self._active_run is None:
-                return {"active": False, "run": None}
-
-            run = self._active_run
-            manifest = run["manifest"]
-            return {
-                "active": True,
-                "run": {
-                    "run_id": run["run_id"],
-                    "run_dir": run["run_dir"],
-                    "started_at": manifest.get("started_at"),
-                    "run_name": manifest.get("run_name"),
-                    "state": manifest.get("state"),
-                    "sample_count": manifest.get("sensor", {}).get("sample_count", 0),
-                    "storage": manifest.get("storage", {}),
-                    "artifacts": manifest.get("artifacts", {}),
-                },
-            }
+                payload = {"active": False, "run": None}
+            else:
+                run = self._active_run
+                manifest = run["manifest"]
+                payload = {
+                    "active": True,
+                    "run": {
+                        "run_id": run["run_id"],
+                        "run_dir": run["run_dir"],
+                        "started_at": manifest.get("started_at"),
+                        "duration_seconds": manifest.get("duration_seconds", 0.0),
+                        "run_name": manifest.get("run_name"),
+                        "state": manifest.get("state"),
+                        "sample_count": manifest.get("sensor", {}).get("sample_count", 0),
+                        "storage": manifest.get("storage", {}),
+                        "artifacts": manifest.get("artifacts", {}),
+                    },
+                }
+        payload["usb_mounted"] = self._is_mounted(str(EXPERIMENTS_STORAGE_PREFERRED_DIR))
+        return payload
 
     @staticmethod
     def _run_summary_from_manifest(manifest: Dict[str, Any], run_dir: str) -> Dict[str, Any]:

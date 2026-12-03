@@ -25,6 +25,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
+from .board_thermal import read_board_heat
+from .operator_clock import get_operator_clock
 from .config import (
     API_DEBUG,
     LOG_LEVEL,
@@ -241,6 +243,7 @@ status_broadcast_task = None
 camera_idle_watchdog_task = None
 safety_watchdog_task = None
 experiment_cleanup_task = None
+board_heat_task = None
 experiment_manager = None
 active_mjpeg_sessions = {}
 active_h264_sessions = {}
@@ -1262,15 +1265,33 @@ app = FastAPI(
     version="1.0.0"
 )
 
+async def board_heat_sample_loop():
+    """Save the chip temperature even when no browser can open the website."""
+    while True:
+        try:
+            heartbeat_age = None
+            if last_frontend_heartbeat_ts > 0:
+                heartbeat_age = time.time() - last_frontend_heartbeat_ts
+            await run_in_threadpool(
+                read_board_heat,
+                time.time() - _process_started_ts,
+                heartbeat_age,
+            )
+        except Exception as exc:
+            logger.warning("Board temperature sample failed: %s", exc)
+        await asyncio.sleep(60)
+
+
 # Startup and shutdown handlers (compatible with Python 3.6)
 @app.on_event("startup")
 async def on_startup():
-    global status_broadcast_task, camera_idle_watchdog_task, safety_watchdog_task, experiment_cleanup_task, experiment_manager
+    global status_broadcast_task, camera_idle_watchdog_task, safety_watchdog_task, experiment_cleanup_task, board_heat_task, experiment_manager
     logger.info("Starting Jetson Nano Dashboard backend")
     status_broadcast_task = asyncio.ensure_future(broadcast_device_status())
     camera_idle_watchdog_task = asyncio.ensure_future(camera_idle_watchdog())
     safety_watchdog_task = asyncio.ensure_future(safety_watchdog_loop())
     experiment_cleanup_task = asyncio.ensure_future(experiment_cleanup_loop())
+    board_heat_task = asyncio.ensure_future(board_heat_sample_loop())
     sensor_service = get_sensor_data_service()
     experiment_manager = get_experiment_manager(sensor_service.get_latest)
     get_event_logger().log_event("backend", "startup", "info", {"version": "1.0.0"})
@@ -1284,7 +1305,7 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def on_shutdown():
-    global status_broadcast_task, camera_idle_watchdog_task, safety_watchdog_task, experiment_cleanup_task, experiment_manager
+    global status_broadcast_task, camera_idle_watchdog_task, safety_watchdog_task, experiment_cleanup_task, board_heat_task, experiment_manager
     logger.info("Shutting down Jetson Nano Dashboard backend")
     get_event_logger().log_event("backend", "shutdown", "info", {})
     if status_broadcast_task:
@@ -1309,6 +1330,12 @@ async def on_shutdown():
         experiment_cleanup_task.cancel()
         try:
             await experiment_cleanup_task
+        except asyncio.CancelledError:
+            pass
+    if board_heat_task:
+        board_heat_task.cancel()
+        try:
+            await board_heat_task
         except asyncio.CancelledError:
             pass
 
@@ -1526,6 +1553,14 @@ async def system_status():
     status = get_device_status()
     sensor_service = get_sensor_data_service()
     status["sensors"] = await run_in_threadpool(sensor_service.get_latest)
+    heartbeat_age = None
+    if last_frontend_heartbeat_ts > 0:
+        heartbeat_age = time.time() - last_frontend_heartbeat_ts
+    status["board_heat"] = await run_in_threadpool(
+        read_board_heat,
+        time.time() - _process_started_ts,
+        heartbeat_age,
+    )
     status["timestamp"] = datetime.now().isoformat()
     return status
 
@@ -1642,6 +1677,25 @@ async def experiments_storage_cleanup(payload: Dict[str, Any] = None):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/system/clock")
+async def system_clock_status():
+    """Operator clock used when the board has no RTC battery."""
+    return get_operator_clock().status()
+
+
+@app.post("/api/system/clock")
+async def system_clock_set(payload: Dict[str, Any] = None):
+    """Set the board clock once per process. A power cycle clears it."""
+    payload = payload or {}
+    try:
+        status = get_operator_clock().set_wall(payload.get("datetime"))
+        return {"ok": True, **status}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
 @app.post("/api/experiments/start")
 async def experiments_start(payload: Dict[str, Any] = None):
     """Start an experiment run and begin per-run sensor CSV capture."""
@@ -1669,6 +1723,8 @@ async def experiments_start(payload: Dict[str, Any] = None):
             "active": run,
             "timestamp": datetime.now().isoformat(),
         }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:

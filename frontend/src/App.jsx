@@ -4,6 +4,7 @@ import GPIOControls from './components/GPIOControls'
 import DeviceStatus from './components/DeviceStatus'
 import SensorDataSection from './components/SensorDataSection'
 import ExperimentControl from './components/ExperimentControl'
+import BoardClock from './components/BoardClock'
 import ToggleSwitch from './components/ToggleSwitch'
 import TroubleshootLogs from './components/TroubleshootLogs'
 import { cameraAPI, systemAPI } from './services/api'
@@ -85,8 +86,11 @@ function App() {
     <div className="app-container">
       <header className="app-header">
         <div className="header-content">
-          <h1>Dashboard</h1>
-          <p className="subtitle">Real-time Video Streaming & GPIO Control</p>
+          <div className="header-titles">
+            <h1>Dashboard</h1>
+            <p className="subtitle">Real-time Video Streaming & GPIO Control</p>
+          </div>
+          <BoardClock />
         </div>
       </header>
 

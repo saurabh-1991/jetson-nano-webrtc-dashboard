@@ -54,6 +54,14 @@ body {
   max-width: 1400px;
   margin: 0 auto;
   width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.header-titles {
+  min-width: 0;
 }
 
 .app-header h1 {
@@ -237,6 +245,11 @@ body {
 }
 
 @media (max-width: 768px) {
+  .header-content {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
   .app-header {
     padding: 1rem;
   }
